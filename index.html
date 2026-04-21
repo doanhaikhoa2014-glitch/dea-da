@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>3D Dungeon Knight - Mobile</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; background: #000; touch-action: none; }
+        #ui { position: absolute; top: 10px; left: 10px; color: #ff9800; z-index: 10; pointer-events: none; transform: scale(0.8); transform-origin: top left; }
+        .bar { width: 150px; height: 8px; background: #333; border-radius: 4px; overflow: hidden; border: 1px solid #ff9800; margin-bottom: 5px; }
+        #hp-bar { width: 100%; height: 100%; background: #ff1744; }
+        #slam-bar { width: 100%; height: 100%; background: #ff5722; }
+        
+        /* CÁC NÚT ĐIỀU KHIỂN TRÊN ĐIỆN THOẠI */
+        .touch-ctrl { position: absolute; bottom: 30px; width: 100%; height: 180px; z-index: 20; pointer-events: none; }
+        
+        /* Joystick bên trái */
+        #joystick-base { position: absolute; left: 40px; bottom: 40px; width: 120px; height: 120px; background: rgba(255,255,255,0.1); border-radius: 50%; border: 2px solid rgba(255,152,0,0.5); pointer-events: auto; }
+        #joystick-stick { position: absolute; left: 35px; top: 35px; width: 50px; height: 50px; background: #ff9800; border-radius: 50%; opacity: 0.8; }
+        
+        /* Cụm nút bên phải */
+        .action-btns { position: absolute; right: 20px; bottom: 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 15px; pointer-events: auto; }
+        .btn { width: 65px; height: 65px; background: rgba(255,152,0,0.3); border: 2px solid #ff9800; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 14px; -webkit-user-select: none; }
+        .btn:active { background: #ff9800; transform: scale(0.9); }
+        .btn-large { width: 80px; height: 80px; background: rgba(255,23,68,0.4); border-color: #ff1744; grid-column: span 2; justify-self: center; }
+
+        #msg { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #ff1744; font-size: 30px; display: none; text-align: center; z-index: 30; }
+        button#restart { padding: 10px 20px; font-size: 18px; background: #ff9800; border: none; border-radius: 5px; margin-top: 15px; }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div>❤️ HP</div> <div class="bar"><div id="hp-bar"></div></div>
+        <div>☄️ SLAM</div> <div class="bar"><div id="slam-bar"></div></div>
+        <div id="score-text">DIỆT: <span id="score">0</span></div>
+    </div>
+
+    <div class="touch-ctrl">
+        <div id="joystick-base"><div id="joystick-stick"></div></div>
+        <div class="action-btns">
+            <div class="btn" id="btn-shoot">BẮN</div>
+            <div class="btn" id="btn-jump">NHẢY</div>
+            <div class="btn" id="btn-attack">CHÉM</div>
+            <div class="btn btn-large" id="btn-slam">GROUND SLAM</div>
+        </div>
+    </div>
+
+    <div id="msg">TỬ TRẬN<br><button id="restart" onclick="location.reload()">HỒI SINH</button></div>
+
+    <script type="module">
+        import * as THREE from 'https://cdn.skypack.dev/three@0.136.0';
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x050505);
+        scene.fog = new THREE.FogExp2(0x1a1a1a, 0.06);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        let camAzimuth = Math.PI, camElevation = 0.6;
+        const torchLight = new THREE.PointLight(0xffaa44, 2.5, 25);
+        scene.add(torchLight);
+        scene.add(new THREE.AmbientLight(0x222222, 1));
+
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(300,300), new THREE.MeshStandardMaterial({ color: 0x1a1a1a }));
+        floor.rotation.x = -Math.PI/2; scene.add(floor);
+        scene.add(new THREE.GridHelper(300, 80, 0x333333, 0x111111));
+
+        // Nhân vật
+        const armorMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
+        const playerGroup = new THREE.Group();
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.9, 0.5), armorMat);
+        torso.position.y = 1.0; playerGroup.add(torso);
+        const rightArmGroup = new THREE.Group();
+        const sword = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.2, 0.1), new THREE.MeshStandardMaterial({color:0xffaa00}));
+        sword.position.y = 0.6; sword.rotation.x = -Math.PI/2; rightArmGroup.add(sword);
+        rightArmGroup.position.set(0.5, 1.2, 0); playerGroup.add(rightArmGroup);
+        scene.add(playerGroup);
+
+        const skillRing = new THREE.Mesh(new THREE.TorusGeometry(1, 0.05, 16, 50), new THREE.MeshBasicMaterial({ color: 0xff1100, transparent: true, opacity: 0 }));
+        skillRing.rotation.x = Math.PI/2; scene.add(skillRing);
+
+        let playerHp = 100, score = 0, isSlamming = false, velocityV = 0, isGrounded = true, slamCooldown = 0;
+        const monsters = [], bullets = [], clock = new THREE.Clock();
+
+        // XỬ LÝ DI ĐỘNG
+        let joyPos = { x: 0, y: 0 }, moveDir = { x: 0, y: 0 };
+        const joyBase = document.getElementById('joystick-base');
+        const joyStick = document.getElementById('joystick-stick');
+
+        joyBase.addEventListener('touchstart', (e) => handleJoy(e));
+        joyBase.addEventListener('touchmove', (e) => handleJoy(e));
+        joyBase.addEventListener('touchend', () => {
+            moveDir = { x: 0, y: 0 };
+            joyStick.style.transform = `translate(0, 0)`;
+        });
+
+        function handleJoy(e) {
+            const rect = joyBase.getBoundingClientRect();
+            const touch = e.touches[0];
+            const centerX = rect.left + rect.width/2;
+            const centerY = rect.top + rect.height/2;
+            let dx = touch.clientX - centerX;
+            let dy = touch.clientY - centerY;
+            const dist = Math.sqrt(dx*dx + dy*dy);
+            const maxDist = 40;
+            if (dist > maxDist) { dx *= maxDist/dist; dy *= maxDist/dist; }
+            moveDir = { x: dx/maxDist, y: dy/maxDist };
+            joyStick.style.transform = `translate(${dx}px, ${dy}px)`;
+        }
+
+        // Xoay màn hình (Touch anywhere else)
+        let lastTouchX = 0;
+        window.addEventListener('touchstart', (e) => { if(e.target.tagName === 'CANVAS') lastTouchX = e.touches[0].clientX; });
+        window.addEventListener('touchmove', (e) => {
+            if(e.target.tagName === 'CANVAS') {
+                let dx = e.touches[0].clientX - lastTouchX;
+                camAzimuth -= dx * 0.01;
+                lastTouchX = e.touches[0].clientX;
+            }
+        });
+
+        // Nút bấm
+        document.getElementById('btn-jump').addEventListener('touchstart', () => { if(isGrounded) velocityV = 12; isGrounded = false; });
+        document.getElementById('btn-attack').addEventListener('touchstart', () => attack());
+        document.getElementById('btn-shoot').addEventListener('touchstart', () => shoot());
+        document.getElementById('btn-slam').addEventListener('touchstart', () => { if(slamCooldown <= 0) useSlam(); });
+
+        function useSlam() {
+            isSlamming = true; slamCooldown = 5; velocityV = 20; isGrounded = false;
+            setTimeout(() => { velocityV = -50; }, 400);
+        }
+
+        function attack() {
+            rightArmGroup.rotation.x = 2;
+            checkHit(4);
+            setTimeout(() => rightArmGroup.rotation.x = 0, 150);
+        }
+
+        function checkHit(range) {
+            for (let i = monsters.length - 1; i >= 0; i--) {
+                if (playerGroup.position.distanceTo(monsters[i].position) < range) {
+                    scene.remove(monsters[i]); monsters.splice(i, 1);
+                    score++; document.getElementById('score').innerText = score;
+                }
+            }
+        }
+
+        function shoot() {
+            const b = new THREE.Mesh(new THREE.SphereGeometry(0.2), new THREE.MeshBasicMaterial({color:0xffaa00}));
+            b.position.copy(playerGroup.position).y += 1.2;
+            const dir = new THREE.Vector3(Math.sin(camAzimuth), 0, Math.cos(camAzimuth)).multiplyScalar(-1);
+            b.userData = { dir: dir, life: 1.5 };
+            bullets.push(b); scene.add(b);
+        }
+
+        function spawnMonster() {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(0.8,0.8,0.8), new THREE.MeshStandardMaterial({color:0x442266}));
+            const a = Math.random()*Math.PI*2;
+            m.position.set(playerGroup.position.x + Math.cos(a)*20, 0.4, playerGroup.position.z + Math.sin(a)*20);
+            monsters.push(m); scene.add(m);
+        }
+
+        function animate() {
+            if (playerHp <= 0) { document.getElementById('msg').style.display = 'block'; return; }
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            // Di chuyển bằng Joystick
+            const forward = new THREE.Vector3(Math.sin(camAzimuth), 0, Math.cos(camAzimuth));
+            const right = new THREE.Vector3(Math.sin(camAzimuth-Math.PI/2), 0, Math.cos(camAzimuth-Math.PI/2));
+            playerGroup.position.add(forward.multiplyScalar(moveDir.y * -10 * delta));
+            playerGroup.position.add(right.multiplyScalar(moveDir.x * 10 * delta));
+            playerGroup.rotation.y = camAzimuth;
+
+            // Vật lý
+            velocityV -= 28 * delta;
+            playerGroup.position.y += velocityV * delta;
+            if(playerGroup.position.y <= 0) {
+                if(isSlamming) {
+                    isSlamming = false;
+                    skillRing.position.copy(playerGroup.position); skillRing.material.opacity = 1; skillRing.scale.set(1,1,1);
+                    checkHit(15);
+                }
+                playerGroup.position.y = 0; velocityV = 0; isGrounded = true;
+            }
+            if(skillRing.material.opacity > 0) { skillRing.material.opacity -= delta*2; skillRing.scale.multiplyScalar(1.1); }
+
+            // Hồi chiêu
+            if(slamCooldown > 0) {
+                slamCooldown -= delta;
+                document.getElementById('slam-bar').style.width = ((5-slamCooldown)/5)*100 + "%";
+            }
+
+            // Đạn
+            bullets.forEach((b, i) => {
+                b.position.add(b.userData.dir.clone().multiplyScalar(20*delta));
+                b.userData.life -= delta;
+                if(b.userData.life <= 0) { scene.remove(b); bullets.splice(i,1); }
+            });
+
+            // Camera
+            camera.position.x = playerGroup.position.x + 8 * Math.sin(camAzimuth) * Math.cos(camElevation);
+            camera.position.y = playerGroup.position.y + 8 * Math.sin(camElevation) + 2;
+            camera.position.z = playerGroup.position.z + 8 * Math.cos(camAzimuth) * Math.cos(camElevation);
+            camera.lookAt(playerGroup.position.x, playerGroup.position.y + 1, playerGroup.position.z);
+            torchLight.position.copy(playerGroup.position).y += 2;
+
+            // Quái đuổi
+            monsters.forEach(m => {
+                m.position.add(playerGroup.position.clone().sub(m.position).normalize().multiplyScalar(4 * delta));
+                if(m.position.distanceTo(playerGroup.position) < 1.2) {
+                    playerHp -= 0.5; document.getElementById('hp-bar').style.width = playerHp + "%";
+                }
+            });
+
+            if(Math.random() < 0.03) spawnMonster();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth/window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
